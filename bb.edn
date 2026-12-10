@@ -1,48 +1,90 @@
 {:paths []
- :deps  {io.aviso/pretty {:mvn/version "1.4.4"}}
- :tasks {:requires      ([clojure.string :as str]
-                         [io.aviso.ansi :as ansi]
-                         [babashka.tasks :refer [shell]])
-         :init          (do
-                          (def lib (first *command-line-args*))
-                          (defn classpath-test-dev []
-                            (-> (shell {:out :string} "clj" "-A:test:dev" "-Spath") :out str/trim))
-                          (defn clj [& args]
-                            (println (str
-                                      ansi/bold-font "+ clojure " (str/join " " args)
-                                      ansi/reset-font))
-                            (apply clojure args))
-                          (defn shell+ [& args]
-                            (println (str
-                                      ansi/bold-font "+ " (str/join " " args)
-                                      ansi/reset-font))
-                            (apply shell args)))
-         sync-clj-kondo (do
-                          (let [cp (classpath-test-dev)]
-                            (shell+ (str "clj-kondo --lint " cp " --copy-configs --skip-lint"))
-                            (shell+ (str "clj-kondo --lint " cp "  --dependencies --parallel"))))
+ :deps  {io.aviso/pretty         {:mvn/version "1.4.4"}
+         outskirtslabs/bb-tasks  {:git/url "https://github.com/outskirtslabs/bb-tasks"
+                                  :git/sha "530c28d07af097e27a7118fdae823cc532bca76c"}}
+ :tasks {:requires ([clojure.string :as str]
+                    [io.aviso.ansi :as ansi]
+                    [babashka.tasks :refer [shell]]
+                    [ol.bb-tasks.deps-list :as deps-list])
 
-         css       (shell "tailwindcss --minify -i ./src/site/input.css -o ./src/public/site.css")
-         watch-css (shell "tailwindcss -i ./src/site/input.css -o ./src/public/site.css --watch")
-         dev      {:doc              "Run the dev REPL"
-                   :task             (clojure "-M:repl/dev:dev")}
-         fmt       (shell "cljfmt check")
-         fmt:fix   (shell "cljfmt fix .")
-         lint      (shell+ (str "clj-kondo" " --fail-level error"
-                                (if (seq *command-line-args*)
-                                  (str " --lint " (first *command-line-args*))
-                                  " --lint src --lint test")))
-         deps-tree (shell+ "clj -X:deps tree :aliases '[:dev]'")
-         test      {:doc  "Run JVM Clojure tests with kaocha"
-                    :task (apply clojure {:extra-env {"TEST_SCI" "true"}}
-                                 "-M:test" "-m" "kaocha.runner" *command-line-args*)}
+         :init     (do
+                     (def paths ["src" "test"])
+                     (def lib (first *command-line-args*))
+                     (defn classpath-test-dev []
+                       (-> (shell {:out :string} "clj" "-A:test:dev" "-Spath") :out str/trim))
+                     (defn clj [& args]
+                       (println (str
+                                 ansi/bold-font "+ clojure " (str/join " " args)
+                                 ansi/reset-font))
+                       (apply clojure args))
+                     (defn shell+ [& args]
+                       (println (str
+                                 ansi/bold-font "+ " (str/join " " args)
+                                 ansi/reset-font))
+                       (apply shell args)))
 
-         uberjar   {:doc              "Build deployment artifact"
-                    :depends          [css]
-                    :task             (clojure "-T:build uber")
-                    :override-builtin true}
-         clean     (clojure "-T:build clean")
-         deps-lock (shell "nix run github:jlesquembre/clj-nix#deps-lock -- --alias-exclude test --alias-exclude dev")
-         ci        {:doc     "Run all CI time verification tasks"
-                    :depends [fmt lint test]}
-         deploy    (shell "deploy --ssh-user root .#main")}}
+         dev
+         {:doc  "Start a local development server"
+          :task (apply clojure "-M:repl/dev:dev" *command-line-args*)}
+
+         test
+         {:doc  "Run JVM Clojure tests with kaocha"
+          :task (apply clojure {:extra-env {"TEST_SCI" "true"}}
+                       "-M:test" "-m" "kaocha.runner" *command-line-args*)}
+
+         fmt
+         {:doc  "Format code with cljfmt"
+          :task (apply shell "cljfmt --quiet -v fix" (if (seq *command-line-args*) *command-line-args* paths))}
+
+         fmt:check
+         {:doc  "Check code formatting without making changes"
+          :task (apply shell "cljfmt check" paths)}
+
+         deps
+         {:doc  "Inspect dependencies: bb deps; bb deps flat; bb deps why DEPENDENCY"
+          :task (apply deps-list/-main *command-line-args*)}
+
+         lint:copy-configs
+         {:doc  "Copy clj-kondo configs from dependencies"
+          :task (shell "clj-kondo" "--lint" (classpath-test-dev) "--dependencies" "--copy-configs" "--skip-lint")}
+
+         lint
+         {:doc  "Lint code with clj-kondo"
+          :task (if (seq *command-line-args*)
+                  (apply shell "clj-kondo" "--lint" *command-line-args*)
+                  (apply shell "clj-kondo --lint" paths))}
+
+         css
+         {:doc  "Build minified Tailwind CSS"
+          :task (shell "tailwindcss --minify -i ./src/site/input.css -o ./src/public/site.css")}
+
+         watch-css
+         {:doc  "Watch and rebuild Tailwind CSS"
+          :task (shell "tailwindcss -i ./src/site/input.css -o ./src/public/site.css --watch")}
+
+         uberjar
+         {:doc              "Build deployment artifact"
+          :depends          [css]
+          :task             (clojure "-T:build uber")
+          :override-builtin true}
+
+         clean
+         {:override-builtin true
+          :doc              "Clean build artifacts"
+          :task             (clojure "-T:build clean")}
+
+         deps-lock
+         {:doc  "Regenerate deps-lock.json"
+          :task (shell "nix run github:jlesquembre/clj-nix#deps-lock -- --alias-exclude test --alias-exclude dev")}
+
+         qa
+         {:doc     "Run full quality assurance: format, lint, and test"
+          :depends [fmt lint test]}
+
+         ci
+         {:doc     "Run CI checks: test, format check, and lint"
+          :depends [test fmt:check lint]}
+
+         deploy
+         {:doc  "Deploy to server"
+          :task (shell "deploy --ssh-user root .#main")}}}
